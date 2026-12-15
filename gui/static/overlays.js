@@ -953,6 +953,10 @@ const CustomPoints = (() => {
     toggle() {
       const input = document.getElementById("ov-custom-input");
       if (input) input.style.display = input.style.display === "none" ? "block" : "none";
+      // The preset list lives in this section: fill it whenever the section opens empty,
+      // whichever button opened the Overlays panel (the sidebar one never filled it).
+      const sel = document.getElementById("ov-custom-presets");
+      if (input && input.style.display !== "none" && sel && sel.options.length <= 1) this.loadPresets();
       if (_active && _layer) {
         const m = App.getMap();
         m.removeLayer(_layer);

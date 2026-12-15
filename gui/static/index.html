@@ -2097,17 +2097,10 @@ const ToolsPanel = (() => {
 </script>
 <script>
 const OverlayPanel = (() => {
-  let _presetsLoaded = false;
   function toggle() {
     SidebarNav.toggle("panel-overlays");
     const el = document.getElementById("panel-overlays");
-    if (el.style.display !== "none") {
-      refresh();
-      if (!_presetsLoaded && typeof CustomPoints !== "undefined") {
-        CustomPoints.loadPresets();
-        _presetsLoaded = true;
-      }
-    }
+    if (el.style.display !== "none") refresh();
   }
   function toggleDetail(key) {
     const el = document.getElementById("ov-detail-" + key);
