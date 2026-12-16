@@ -293,7 +293,8 @@ map.on("moveend zoomend", () => {
 
 let _currentTileLayer = null;
 
-const Map = {
+// Not "Map": a global const Map hides the browser's built-in Map from every script on the page.
+const BaseMap = {
   setTiles(key) {
     if (_currentTileLayer) map.removeLayer(_currentTileLayer);
     const t = TILES[key] || TILES.osm;
@@ -302,7 +303,7 @@ const Map = {
   },
 };
 
-Map.setTiles("osm");
+BaseMap.setTiles("osm");
 
 // ── City search (Nominatim / OSM geocoder — no API key required) ─────────────
 

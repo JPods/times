@@ -226,7 +226,6 @@ def overlay_fetch_all():
         "population_density": "population_density",
         "property_values": "property_values",
         "jobs": "jobs",
-        "transit": "transit",
     }
 
     if state_abbr:
@@ -340,18 +339,6 @@ def overlay_crash_density():
     return jsonify(data)
 
 
-@overlays_bp.get("/overlays/transit")
-def overlay_transit():
-    """Transit rail/subway stations from CrashHarvester library."""
-    state, _, _ = _detect_state()
-    if not state:
-        return jsonify({"error": "Cannot determine state — place a station first"}), 404
-    data = _md.get_transit(state)
-    if data and data.get("features"):
-        return jsonify(data)
-    return jsonify({"error": f"No transit data for {state.upper()}. Harvest: python3 -m crash_harvester harvest --transit {state}"}), 404
-
-
 @overlays_bp.get("/overlays/mobility")
 def overlay_mobility():
     """Cell mobility data — not yet in CrashHarvester library."""
@@ -389,10 +376,12 @@ def list_custom_presets():
             try:
                 with open(path) as f:
                     data = json_mod.load(f)
-                count = len(data) if isinstance(data, list) else 0
-                presets.append({"file": fname, "name": fname[:-5].replace("_", " ").title(), "count": count})
-            except Exception:
-                pass
+            except (OSError, ValueError) as e:
+                log.warning(f"Custom points: skipped preset {fname}: {e}")
+                continue
+            if not isinstance(data, list):
+                continue  # not a point list (e.g. overlay_registry.json)
+            presets.append({"file": fname, "name": fname[:-5].replace("_", " ").title(), "count": len(data)})
     return jsonify(presets)
 
 
