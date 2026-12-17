@@ -16,7 +16,7 @@ import argparse
 import threading
 import webbrowser
 
-from flask import Flask, send_from_directory, make_response, redirect
+from flask import Flask, jsonify, send_from_directory, make_response, redirect
 
 _gui_dir = os.path.dirname(os.path.abspath(__file__))
 _rt_dir  = os.path.dirname(_gui_dir)
@@ -179,42 +179,64 @@ def software_page():
     return _serve_static("patents/software.html")
 
 
-@app.route("/examples/<path:filename>")
-def serve_example(filename):
-    """Serve example .jpd and .pdf files from mesh_mobility_maps."""
-    from mesh_mobility.gui.network_io import _maps_dir
-    maps_dir = _maps_dir()
-    path = os.path.join(maps_dir, filename)
-    if not os.path.isfile(path):
-        return "Not found", 404
-    real = os.path.realpath(path)
-    if not real.startswith(os.path.realpath(maps_dir)):
-        return "Forbidden", 403
-    ext = os.path.splitext(filename)[1].lower()
-    if ext == ".jpd":
-        data = open(path, "r", encoding="utf-8").read()
-        resp = make_response(data)
-        resp.headers["Content-Type"] = "application/json; charset=utf-8"
-        resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
-    elif ext == ".pdf":
-        data = open(path, "rb").read()
-        resp = make_response(data)
-        resp.headers["Content-Type"] = "application/pdf"
-        resp.headers["Content-Disposition"] = f'inline; filename="{filename}"'
-    else:
-        return "Not found", 404
-    return resp
+# ---------------------------------------------------------------------------
+# Examples — every .jpd and .pdf under library/public/, folders included.
+# Drop a file (or a folder of files) there and it shows in the Examples panel.
+# ---------------------------------------------------------------------------
+_EXAMPLE_EXTS = (".jpd", ".pdf")
+
+
+def _public_dir() -> str:
+    return os.path.join(_rt_dir, "library", "public")
+
+
+def _example_tree(path: str, rel: str = "") -> dict:
+    """{"folders": [{"name", "folders", "files"}], "files": [{"name", "path"}]}, sorted, no hidden."""
+    folders, files = [], []
+    for name in sorted(os.listdir(path), key=str.lower):
+        if name.startswith("."):
+            continue
+        full, sub = os.path.join(path, name), f"{rel}{name}"
+        if os.path.isdir(full):
+            node = _example_tree(full, sub + "/")
+            if node["folders"] or node["files"]:
+                folders.append({"name": name, **node})
+        elif name.lower().endswith(_EXAMPLE_EXTS):
+            files.append({"name": name, "path": sub})
+    return {"folders": folders, "files": files}
 
 
 @app.route("/examples")
 def list_examples():
-    """List available example files."""
-    maps_dir = os.path.join(os.path.dirname(_rt_dir), "mesh_mobility_maps")
-    if not os.path.isdir(maps_dir):
-        return "[]", 200, {"Content-Type": "application/json"}
-    files = sorted([f for f in os.listdir(maps_dir)
-                    if f.endswith(".jpd") or f.endswith(".pdf")])
-    return __import__("json").dumps(files), 200, {"Content-Type": "application/json"}
+    """The library/public/ tree; an empty tree if the folder does not exist yet."""
+    root = _public_dir()
+    tree = _example_tree(root) if os.path.isdir(root) else {"folders": [], "files": []}
+    return jsonify(tree)
+
+
+@app.route("/examples/<path:filename>")
+def serve_example(filename):
+    """Serve one .jpd (download) or .pdf (inline) from library/public/."""
+    root = os.path.realpath(_public_dir())
+    real = os.path.realpath(os.path.join(root, filename))
+    if not real.startswith(root + os.sep):
+        return "Forbidden", 403
+    hidden = any(part.startswith(".") for part in os.path.relpath(real, root).split(os.sep))
+    if hidden or not os.path.isfile(real) or not real.lower().endswith(_EXAMPLE_EXTS):
+        return "Not found", 404  # same rule as the list: hidden files are not served
+    name = os.path.basename(real)
+    from urllib.parse import quote
+    ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "_")
+    disp = f'filename="{ascii_name}"; filename*=UTF-8\'\'{quote(name)}'
+    if real.lower().endswith(".jpd"):
+        resp = make_response(open(real, "r", encoding="utf-8").read())
+        resp.headers["Content-Type"] = "application/json; charset=utf-8"
+        resp.headers["Content-Disposition"] = f"attachment; {disp}"
+    else:
+        resp = make_response(open(real, "rb").read())
+        resp.headers["Content-Type"] = "application/pdf"
+        resp.headers["Content-Disposition"] = f"inline; {disp}"
+    return resp
 
 
 @app.route("/citytool")

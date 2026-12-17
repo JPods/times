@@ -2047,36 +2047,40 @@ const CitySearchPanel = (() => {
 </script>
 <script>
 const ExamplesPanel = (() => {
-  let _loaded = false;
+  // Lists every .jpd and .pdf under library/public/ on the server; folders open and close.
   function toggle() {
     const el = document.getElementById("panel-examples");
     el.style.display = el.style.display === "none" ? "block" : "none";
-    if (el.style.display === "block" && !_loaded) loadList();
+    if (el.style.display === "block") loadList();  // re-read: files are added on the server
+  }
+  const _esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  function _fileRow(f) {
+    const pdf = f.name.toLowerCase().endsWith(".pdf");
+    const label = f.name.replace(/\.jpd$/i, "").replace(/\.pdf$/i, " (PDF)").replace(/_/g, " ");
+    const href = "/examples/" + f.path.split("/").map(encodeURIComponent).join("/");
+    return `<div class="ov-row"><a href="${href}" class="tool-btn" style="text-decoration:none;text-align:left;font-size:10px" ${pdf ? 'target="_blank"' : "download"}>${pdf ? "&#128196;" : "&#127758;"} ${_esc(label)}</a></div>`;
+  }
+  function _countFiles(node) {
+    return node.files.length + node.folders.reduce((n, d) => n + _countFiles(d), 0);
+  }
+  function _render(node) {
+    let html = "";
+    for (const d of node.folders) {
+      html += `<details style="margin:2px 0 2px 4px"><summary style="cursor:pointer;font-size:11px;color:#8bc">&#128193; ${_esc(d.name)} <span style="color:#666">(${_countFiles(d)})</span></summary>` +
+              `<div style="padding-left:10px">${_render(d)}</div></details>`;
+    }
+    for (const f of node.files) html += _fileRow(f);
+    return html;
   }
   async function loadList() {
     const list = document.getElementById("examples-list");
     try {
       const r = await fetch("/examples");
-      const files = await r.json();
-      // Group by region
-      const groups = {};
-      for (const f of files) {
-        if (f.endsWith(".html")) continue; // skip html report files
-        const prefix = f.split("_")[0] || "Other";
-        if (!groups[prefix]) groups[prefix] = [];
-        groups[prefix].push(f);
-      }
-      let html = "";
-      for (const [prefix, flist] of Object.entries(groups).sort()) {
-        for (const f of flist) {
-          const label = f.replace(".jpd", "").replace(".pdf", " (PDF)").replace(/_/g, " ");
-          const icon = f.endsWith(".pdf") ? "&#128196;" : "&#127758;";
-          html += `<div class="ov-row"><a href="/examples/${encodeURIComponent(f)}" class="tool-btn" style="text-decoration:none;text-align:left;font-size:10px" ${f.endsWith('.pdf') ? 'target="_blank"' : 'download'}>${icon} ${label}</a></div>`;
-        }
-      }
-      list.innerHTML = html || "<div style='color:#666;font-size:10px'>No example files found</div>";
-      _loaded = true;
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const tree = await r.json();
+      list.innerHTML = _render(tree) || "<div style='color:#666;font-size:10px'>No example files found</div>";
     } catch (e) {
+      console.error("[Examples]", e);
       list.innerHTML = "<div style='color:#c44;font-size:10px'>Failed to load examples</div>";
     }
   }

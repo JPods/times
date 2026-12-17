@@ -46,3 +46,6 @@ sweep_trips.json
 # Runtime log and drawn-line scratch files
 mesh_mobility.log
 drawn_lines/
+
+# Site library on the server (maps, public examples) — data, not code
+library/
