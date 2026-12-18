@@ -35,7 +35,7 @@ if [ -d "$VENV" ]; then
     source "$VENV/bin/activate"
 fi
 
-# This machine's own settings (git-ignored), such as WC3_SERVICE_PASS
+# This machine's own settings (git-ignored), such as MM_LOCAL_USER
 if [ -f "mesh_mobility/.env" ]; then
     set -a; source "mesh_mobility/.env"; set +a
 fi

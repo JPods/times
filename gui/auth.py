@@ -1,7 +1,7 @@
 """
 mesh_mobility.gui.auth
 ======================
-Email-code sign-in + WC3 contact management.
+Email-code sign-in and the visitor's own profile (kept by gui/profiles.py).
 
 Guest access: browse library, view networks, run simulations.
 Authenticated access: draw, build, save, clone, Noelle proposals.
@@ -12,26 +12,22 @@ from 127.0.0.1, and a visitor can send any header.
 
 Desktop convenience, off by default: MM_LOCAL_USER=<email> signs in the person at this
 machine's own browser (see _local_user). Never set it on a server.
-
-MeshMobility creates/retrieves a WC3 contact record via wcapi on first authenticated visit.
 """
 
-import json
 import logging
 import os
-import uuid
+import secrets
+import threading
+import time
 from functools import wraps
 
-import requests
 from flask import Blueprint, g, jsonify, request
+
+from mesh_mobility.gui import profiles
 
 logger = logging.getLogger(__name__)
 
 auth = Blueprint("auth", __name__)
-
-# WC3 wcapi base URL — local dev or production
-WC3_BASE = os.environ.get("WC3_URL", "http://localhost:8000")
-WC3_API_KEY = os.environ.get("WC3_API_KEY", "")
 
 # Headers that a proxy or tunnel adds. A request that carries one did not start on this machine.
 PROXY_HEADERS = {"forwarded", "via", "x-real-ip", "true-client-ip", "cdn-loop"}
@@ -52,98 +48,6 @@ SAVE_PREFIXES = (
     "/api/network/save_drawn_lines",  # save corridor lines to disk
     "/api/network/clone",             # clone from library to disk
 )
-
-
-_wcapi_token = {"access": None, "expires": 0}
-
-def _wcapi_get_token():
-    """Get a JWT access token from WC3. Caches until expiry."""
-    import time
-    if _wcapi_token["access"] and time.time() < _wcapi_token["expires"]:
-        return _wcapi_token["access"]
-    password = os.environ.get("WC3_SERVICE_PASS")
-    if not password:
-        logger.error("WC3_SERVICE_PASS is not set, so MeshMobility cannot log in to WebClerk. "
-                     "Set it in the server's settings, or in .env on a development machine.")
-        return None
-    try:
-        r = requests.post(
-            f"{WC3_BASE}/wcapi/token/",
-            headers={"Content-Type": "application/json"},
-            json={"email": os.environ.get("WC3_SERVICE_EMAIL", "meshmobility@jpods.com"),
-                  "password": password},
-            timeout=5,
-        )
-        r.raise_for_status()
-        data = r.json().get("data", {})
-        _wcapi_token["access"] = data.get("access")
-        _wcapi_token["expires"] = time.time() + 1700  # ~28 min (tokens last 30)
-        return _wcapi_token["access"]
-    except Exception as e:
-        logger.warning("wcapi token failed: %s", e)
-        return None
-
-
-def _wcapi(method, endpoint, data=None):
-    """Call WC3 wcapi endpoint using JWT auth and correct URL pattern."""
-    token = _wcapi_get_token()
-    if not token:
-        return None
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
-    try:
-        if method == "GET":
-            url = f"{WC3_BASE}/wcapi/get/{endpoint}"
-            r = requests.get(url, headers=headers, params=data, timeout=5)
-        elif method == "SAVE":
-            url = f"{WC3_BASE}/wcapi/save/"
-            r = requests.post(url, headers=headers, json=data, timeout=5)
-        else:
-            url = f"{WC3_BASE}/wcapi/{endpoint}"
-            r = requests.post(url, headers=headers, json=data, timeout=5)
-        r.raise_for_status()
-        result = r.json()
-        if result.get("status") == "success":
-            return result.get("data")
-        logger.warning("wcapi %s %s: %s", method, endpoint, result.get("message", ""))
-        return None
-    except Exception as e:
-        logger.warning("wcapi %s %s failed: %s", method, endpoint, e)
-        return None
-
-
-def _get_or_create_contact(email):
-    """Look up contact by email in WC3. Create if missing. Return contact dict.
-    Falls back to local stub if WC3 is unavailable."""
-    # Try WC3 wcapi get
-    result = _wcapi("GET", "contact/", {"email": email})
-    if result:
-        records = result.get("records", [])
-        if records:
-            return records[0]
-
-    # Try to create in WC3 via wcapi save
-    contact = _wcapi("SAVE", None, {
-        "model_name": "contact",
-        "email": email,
-        "uuid": str(uuid.uuid4()),
-        "role": "guest",
-        "source_name": "meshmobility.com",
-        "metadata": {
-            "source": "meshmobility",
-            "needs_profile": True,
-        },
-    })
-    if contact:
-        return contact.get("record", contact)
-
-    # WC3 unavailable — return a local stub so auth still works
-    logger.info("WC3 unavailable — using local profile for %s", email)
-    return {
-        "id": None,
-        "email": email,
-        "uuid": str(uuid.uuid4()),
-        "metadata": {"source": "meshmobility", "needs_profile": True},
-    }
 
 
 def _local_user():
@@ -242,114 +146,49 @@ def auth_status():
     if not email:
         return jsonify({"authenticated": False})
 
-    contact = _get_or_create_contact(email)
-    needs_profile = False
-    if contact:
-        meta = contact.get("metadata") or {}
-        needs_profile = meta.get("needs_profile", False)
-        # Also check if name is missing
-        if not contact.get("name_first"):
-            needs_profile = True
-
-    # Extract config from contact metadata
-    config = {}
-    if contact:
-        meta = contact.get("metadata") or {}
-        config = meta.get("config") or {}
-
+    profile = profiles.get(email)
     return jsonify({
         "authenticated": True,
         "email": email,
-        "contact_id": contact.get("id") if contact else None,
-        "uuid": contact.get("uuid") if contact else None,
-        "name": contact.get("attention", "") if contact else "",
-        "needs_profile": needs_profile,
+        "name": profiles.full_name(profile),
+        "needs_profile": profiles.needs_profile(profile),
         "is_superuser": is_superuser(email),
-        "config": config,
+        "config": profile["config"],
     })
 
 
 @auth.post("/api/auth/profile")
 def save_profile():
-    """Save contact profile after email verification."""
+    """Save the signed-in visitor's own profile."""
     email = get_current_user()
     if not email:
         return jsonify({"error": "Not authenticated"}), 401
-
-    data = request.json or {}
-    contact = _get_or_create_contact(email)
-    if not contact:
-        return jsonify({"error": "Could not create contact"}), 500
-
-    contact_id = contact.get("id")
-    save_data = {
-        "model_name": "contact",
-        "name_first": data.get("name_first", "").strip(),
-        "name_last": data.get("name_last", "").strip(),
-        "company": data.get("organization", "").strip(),
-        "source_name": "meshmobility.com",
-    }
-    if contact_id:
-        save_data["id"] = contact_id
-
-    result = _wcapi("SAVE", None, save_data)
-    if result:
-        return jsonify({"ok": True, "contact_id": contact_id or result.get("id")})
-
-    # WC3 unavailable — still let the user proceed
-    logger.warning("Profile save to WC3 failed for %s — session still valid", email)
-    return jsonify({"ok": True, "contact_id": None, "note": "Profile saved locally"})
+    try:
+        profiles.save(email, request.json or {})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True})
 
 
 @auth.post("/api/auth/config")
 def save_config():
-    """Save user's .config preferences to their WC3 contact metadata.
-    The config element lives inside the contact record — it IS the CarryOn seed.
-    Sync app tokens go between databases. .config tokens go to individuals."""
+    """Save the signed-in visitor's own settings (last city, overlays)."""
     email = get_current_user()
     if not email:
         return jsonify({"error": "Not authenticated"}), 401
-
-    new_config = request.json or {}
-    contact = _get_or_create_contact(email)
-    if not contact:
-        return jsonify({"error": "Could not find contact"}), 500
-
-    contact_id = contact.get("id")
-    if not contact_id:
-        # Local stub — store in session as fallback
-        from flask import session
-        session["mm_config"] = new_config
-        return jsonify({"ok": True, "stored": "session"})
-
-    # Merge new config into existing metadata
-    meta = contact.get("metadata") or {}
-    existing_config = meta.get("config") or {}
-    existing_config.update(new_config)
-    meta["config"] = existing_config
-
-    result = _wcapi("SAVE", None, {
-        "model_name": "contact",
-        "id": contact_id,
-        "metadata": meta,
-    })
-    if result:
-        return jsonify({"ok": True, "stored": "wc3", "config": existing_config})
-
-    # WC3 unavailable — store in session
-    from flask import session
-    session["mm_config"] = existing_config
-    logger.warning("Config save to WC3 failed for %s — stored in session", email)
-    return jsonify({"ok": True, "stored": "session", "config": existing_config})
+    try:
+        profile = profiles.save_config(email, request.json or {})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True, "config": profile["config"]})
 
 
 # --- Email verification ---
 
-import random
-import time
-
-_pending_codes = {}  # email → (code, timestamp)
+_pending_codes = {}  # email → [code, timestamp, wrong tries]
+_codes_lock = threading.Lock()
 CODE_EXPIRY = 600    # 10 minutes
+CODE_TRIES = 5       # wrong tries before a code is dropped
 
 @auth.post("/api/auth/send_code")
 def send_verification_code():
@@ -359,8 +198,8 @@ def send_verification_code():
     if not email or "@" not in email:
         return jsonify({"error": "Valid email required"}), 400
 
-    code = str(random.randint(100000, 999999))
-    _pending_codes[email] = (code, time.time())
+    code = str(100000 + secrets.randbelow(900000))
+    _pending_codes[email] = [code, time.time(), 0]
 
     # Send via SMTP (Gmail or any provider)
     try:
@@ -407,107 +246,31 @@ def verify_code():
     if not email or not code:
         return jsonify({"error": "Email and code required"}), 400
 
-    pending = _pending_codes.get(email)
-    if not pending:
-        return jsonify({"error": "No code pending for this email. Request a new one."}), 400
-
-    stored_code, timestamp = pending
-    if time.time() - timestamp > CODE_EXPIRY:
+    with _codes_lock:
+        pending = _pending_codes.get(email)
+        if not pending:
+            return jsonify({"error": "No code pending for this email. Request a new one."}), 400
+        stored_code, timestamp, _ = pending
+        if time.time() - timestamp > CODE_EXPIRY:
+            del _pending_codes[email]
+            return jsonify({"error": "Code expired. Request a new one."}), 400
+        if not secrets.compare_digest(code.encode(), stored_code.encode()):
+            pending[2] += 1
+            if pending[2] >= CODE_TRIES:
+                del _pending_codes[email]
+                return jsonify({"error": "Too many wrong codes. Request a new one."}), 400
+            return jsonify({"error": "Wrong code. Try again."}), 400
         del _pending_codes[email]
-        return jsonify({"error": "Code expired. Request a new one."}), 400
-
-    if code != stored_code:
-        return jsonify({"error": "Wrong code. Try again."}), 400
 
     # Success — establish session
-    del _pending_codes[email]
     session["verified_email"] = email
     session.permanent = True
 
-    # Create/get WC3 contact
-    contact = _get_or_create_contact(email)
-
     logger.info("Email verified: %s", email)
+    profile = profiles.get(email)
     return jsonify({
         "ok": True,
         "authenticated": True,
         "email": email,
-        "needs_profile": (contact.get("metadata") or {}).get("needs_profile", True) if contact else True,
+        "needs_profile": profiles.needs_profile(profile),
     })
-
-
-# --- Network Document management ---
-
-def register_network_save(filename, network_meta):
-    """Create or update a Document record in WC3 when a network is saved.
-
-    Called from the save endpoint after the .jpd is written to disk.
-    Network metadata stored in refs.keywords as name:value pairs.
-    security_level 0 = unpublished (draft), 1 = published (in library).
-    Returns the document dict or None.
-    """
-    email = get_current_user()
-    if not email:
-        return None
-
-    contact = _get_or_create_contact(email)
-    contact_id = contact.get("id") if contact else None
-
-    city = network_meta.get("city", "Unknown")
-    state = network_meta.get("state", "")
-    name = f"{city}, {state}".strip(", ") if state else city
-    stations = network_meta.get("stations", 0)
-    circles = network_meta.get("circles", 0)
-    total_miles = network_meta.get("total_miles", 0)
-
-    doc = {
-        "name": name,
-        "status": "draft",
-        "security_level": 0,  # unpublished — Noelle + Bill approve to 1
-        "description": f"MeshMobility network — {stations} stations, {total_miles} mi",
-        "path": {
-            "filename": filename,
-            "type": "jpd",
-        },
-        "confidential": "public",
-        "refs": {
-            "keywords": [
-                "type:network",
-                f"city:{city}",
-                f"state:{state}",
-                f"country:{network_meta.get('country', '')}",
-                f"stations:{stations}",
-                f"circles:{circles}",
-                f"total_miles:{total_miles}",
-                f"contact_id:{contact_id}",
-                f"contact_email:{email}",
-                f"filename:{filename}",
-                "source:meshmobility",
-            ],
-            "published": False,
-        },
-    }
-
-    # Check if document already exists for this filename
-    existing = _wcapi("GET", f"documents/?refs__keywords__contains=filename:{filename}")
-    if existing and existing.get("results"):
-        doc_id = existing["results"][0]["id"]
-        result = _wcapi("POST", f"documents/{doc_id}/", doc)
-    else:
-        result = _wcapi("POST", "documents/", doc)
-
-    return result
-
-
-@auth.get("/api/auth/my_networks")
-def my_networks():
-    """Return networks saved by the current user."""
-    email = get_current_user()
-    if not email:
-        return jsonify({"networks": []})
-
-    result = _wcapi("GET",
-        f"documents/?refs__keywords__contains=type:network&refs__keywords__contains=contact_email:{email}")
-    if result and result.get("results"):
-        return jsonify({"networks": result["results"]})
-    return jsonify({"networks": []})

@@ -21,9 +21,10 @@ TUNNEL_HEADERS = {"CF-Connecting-IP": "203.0.113.9", "CF-Ray": "test", "CDN-Loop
 
 @pytest.fixture
 def client(monkeypatch, tmp_path):
-    """A browser with no cookies. WebClerk, the library and the logs are stand-ins."""
+    """A browser with no cookies. Profiles, the library and the logs are stand-ins."""
     monkeypatch.delenv("MM_LOCAL_USER", raising=False)
-    monkeypatch.setattr(auth_mod, "_wcapi", lambda *a, **k: None)
+    monkeypatch.setenv("MM_PROFILE_DIR", str(tmp_path / "profiles"))
+    auth_mod._pending_codes.clear()
     monkeypatch.setattr(network_io, "_maps_dir", lambda: str(tmp_path / "library"))
     monkeypatch.setattr(network_io, "_rt_dir", str(tmp_path))
     monkeypatch.setattr(network_io, "_NOELLE_LOG_DIR", str(tmp_path / "noelle"))
@@ -41,7 +42,7 @@ def save(client, where, headers=None):
 
 
 def sign_in(client, email, where, headers=None):
-    auth_mod._pending_codes[email] = ("123456", time.time())
+    auth_mod._pending_codes[email] = ["123456", time.time(), 0]
     return client.post("/api/auth/verify_code", json={"email": email, "code": "123456"},
                        headers=headers, **where)
 
@@ -88,10 +89,21 @@ def test_ordinary_sign_in_is_not_superuser(client, tmp_path):
 
 
 def test_wrong_code_gives_no_session(client):
-    auth_mod._pending_codes[OWNER] = ("123456", time.time())
+    auth_mod._pending_codes[OWNER] = ["123456", time.time(), 0]
     r = client.post("/api/auth/verify_code", json={"email": OWNER, "code": "000000"}, **SITE)
     assert r.status_code == 400
     assert status(client, SITE) == {"authenticated": False}
+
+
+def test_five_wrong_codes_end_the_code(client):
+    auth_mod._pending_codes[OWNER] = ["123456", time.time(), 0]
+    answer = lambda code: client.post("/api/auth/verify_code", json={"email": OWNER, "code": code}, **SITE)
+    said = [answer("000000").get_json()["error"] for _ in range(5)]
+    assert said[:4] == ["Wrong code. Try again."] * 4 and said[4].startswith("Too many")
+    assert answer("123456").status_code == 400                       # the right one comes too late
+    assert status(client, SITE) == {"authenticated": False}
+    auth_mod._pending_codes[OWNER] = ["123456", time.time(), 4]      # four wrong ones still leave one
+    assert answer("123456").status_code == 200
 
 
 def test_desktop_setting_signs_in_this_machine_only(client, tmp_path, monkeypatch):

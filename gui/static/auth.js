@@ -276,9 +276,7 @@ const Auth = (() => {
     return _status && _status.authenticated;
   }
 
-  // --- .config — user preferences stored in their WC3 contact record ---
-  // This is the CarryOn seed. Sync app tokens go between databases.
-  // .config tokens go to individuals.
+  // --- .config — the visitor's own settings, kept in their MeshMobility profile ---
 
   let _config = {};
 
@@ -290,7 +288,7 @@ const Auth = (() => {
     _config[key] = value;
     // Also persist to localStorage as immediate cache
     try { localStorage.setItem("mm_config", JSON.stringify(_config)); } catch(_) {}
-    // Save to WC3 contact record (async, best-effort)
+    // Save to the visitor's profile (async, best-effort)
     if (isAuthenticated()) {
       try {
         await fetch("/api/auth/config", {

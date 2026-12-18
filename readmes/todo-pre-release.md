@@ -4,7 +4,7 @@
 
 ## Mission Essential (before public demo)
 - [ ] Test Cloudflare email gate end-to-end on meshmobility.com
-- [ ] Verify WC3 contact creation works from MeshMobility auth flow
+- [ ] Verify the profile form saves after an emailed sign-in code (profiles stay in MeshMobility)
 
 ## Draw Tool
 - [ ] Buffer parameter: extend City Mesh N miles beyond city fence (Boston + 5mi use case)

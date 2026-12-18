@@ -397,23 +397,6 @@ def save_network():
     except Exception:
         pass  # never break the save
 
-    # Register with WC3 as a Document (never break the save)
-    try:
-        from mesh_mobility.gui.auth import register_network_save
-        settings = _state.get("settings") or {}
-        summary = design_summary(net, _state["structures"])
-        register_network_save(os.path.basename(path), {
-            "city": settings.get("city", net.network_id),
-            "state": settings.get("state", ""),
-            "country": settings.get("country", ""),
-            "stations": summary["station_count"],
-            "circles": summary["circle_count"],
-            "total_miles": summary["route_miles"],
-            "columns": summary["column_count"],
-        })
-    except Exception:
-        pass
-
     # Noelle observation — quality rating and pattern learning
     try:
         _noelle_on_save(net, path, _state)

@@ -35,7 +35,6 @@ Add or remove an entry in the same commit as the dependency.
 | gunicorn | 26.0.0 | MIT | Production server |
 | flask-session | 0.8.0 | BSD-3-Clause | Server-side sessions |
 | redis | >=5.0 | MIT | Session store client |
-| requests | >=2.31 | Apache-2.0 | HTTP client (overlay harvests) |
 
 ## License compatibility
 
