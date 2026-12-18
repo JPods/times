@@ -117,13 +117,7 @@ const Auth = (() => {
       if (data.ok) {
         document.getElementById("signin-step-email").style.display = "none";
         document.getElementById("signin-step-code").style.display = "block";
-        const msg = document.getElementById("si-sent-msg");
-        if (data.dev_note) {
-          msg.textContent = "Code logged on server (email not configured)";
-          msg.style.color = "#fc8";
-        } else {
-          msg.textContent = `Code sent to ${email}`;
-        }
+        document.getElementById("si-sent-msg").textContent = `Code sent to ${email}`;
       } else {
         _showSignInError(data.error || "Failed to send code");
       }

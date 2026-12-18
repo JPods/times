@@ -118,3 +118,20 @@ def test_desktop_setting_signs_in_this_machine_only(client, tmp_path, monkeypatc
     assert status(visitor, LOCAL, {"X-Forwarded-For": "203.0.113.9"}) == {"authenticated": False}
     other = {**LOCAL, "environ_base": {"REMOTE_ADDR": "192.168.1.50"}}
     assert status(visitor, other) == {"authenticated": False}
+
+
+def test_when_mail_fails_the_visitor_is_told_and_no_code_is_kept_or_logged(client, caplog, monkeypatch):
+    import smtplib
+    codes = []
+
+    class NoMail:
+        def __init__(self, *a, **k):
+            codes.append(auth_mod._pending_codes["ann@example.com"][0])
+            raise smtplib.SMTPAuthenticationError(535, b"refused for ann@example.com")
+    monkeypatch.setattr(smtplib, "SMTP", NoMail)
+    caplog.set_level("DEBUG")
+    r = client.post("/api/auth/send_code", json={"email": "ann@example.com"}, headers=TUNNEL_HEADERS, **SITE)
+    assert r.status_code == 503 and set(r.get_json()) == {"error"}
+    assert "could not be mailed: SMTPAuthenticationError 535" in caplog.text
+    assert codes[0] not in caplog.text + r.get_data(as_text=True) and "ann@" not in caplog.text
+    assert auth_mod._pending_codes == {}

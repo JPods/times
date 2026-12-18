@@ -261,9 +261,11 @@ def send_verification_code():
             s.send_message(msg)
         logger.info("Verification code sent")
     except Exception as e:
-        logger.warning("Email send failed for %s: %s — code is %s", email, e, code)
-        # In dev, log the code so it's still usable
-        return jsonify({"ok": True, "dev_note": "Email not configured — check server log for code"})
+        # Neither the code nor the address: whoever reads the log must not be able to sign in with it.
+        # On a machine without mail, MM_LOCAL_USER signs in its own user.
+        _pending_codes.pop(email, None)
+        logger.error("A sign-in code could not be mailed: %s %s", type(e).__name__, getattr(e, "smtp_code", ""))
+        return jsonify({"error": "We could not send the code by email. Please try again later."}), 503
 
     return jsonify({"ok": True})
 
