@@ -1,12 +1,18 @@
 """
 mesh_mobility.gui.auth
 ======================
-Cloudflare Access authentication + WC3 contact management.
+Email-code sign-in + WC3 contact management.
 
 Guest access: browse library, view networks, run simulations.
 Authenticated access: draw, build, save, clone, Noelle proposals.
 
-Cloudflare Access sends verified email in Cf-Access-Authenticated-User-Email header.
+Who a visitor is comes only from a session made by a verified email code. It is never taken
+from a network address or a request header: behind a tunnel or proxy every visitor arrives
+from 127.0.0.1, and a visitor can send any header.
+
+Desktop convenience, off by default: MM_LOCAL_USER=<email> signs in the person at this
+machine's own browser (see _local_user). Never set it on a server.
+
 MeshMobility creates/retrieves a WC3 contact record via wcapi on first authenticated visit.
 """
 
@@ -27,8 +33,9 @@ auth = Blueprint("auth", __name__)
 WC3_BASE = os.environ.get("WC3_URL", "http://localhost:8000")
 WC3_API_KEY = os.environ.get("WC3_API_KEY", "")
 
-# Header Cloudflare Access uses to pass verified email
-CF_EMAIL_HEADER = "Cf-Access-Authenticated-User-Email"
+# Headers that a proxy or tunnel adds. A request that carries one did not start on this machine.
+PROXY_HEADERS = {"forwarded", "via", "x-real-ip", "true-client-ip", "cdn-loop"}
+PROXY_HEADER_PREFIXES = ("cf-", "x-forwarded-")
 
 # Superusers — can save to library, publish networks, manage data
 SUPERUSER_EMAILS = {
@@ -139,26 +146,30 @@ def _get_or_create_contact(email):
     }
 
 
-def _is_local_request():
-    """True when the request originates from the same machine (localhost)."""
-    remote = request.remote_addr or ""
-    return remote in ("127.0.0.1", "::1", "localhost")
+def _local_user():
+    """The MM_LOCAL_USER email, only for a browser on this same machine. Otherwise None.
+
+    All must hold: the setting is on, the connection is from this machine, the address
+    typed in the browser is this machine's, and no proxy or tunnel handled the request.
+    """
+    email = os.environ.get("MM_LOCAL_USER", "").strip().lower()
+    if not email:
+        return None
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return None
+    if request.host.lower().rsplit(":", 1)[0] not in ("localhost", "127.0.0.1", "[::1]"):
+        return None
+    for name in request.headers.keys():
+        name = name.lower()
+        if name in PROXY_HEADERS or name.startswith(PROXY_HEADER_PREFIXES):
+            return None
+    return email
 
 
 def get_current_user():
-    """Return authenticated user email from CF header, session, or localhost."""
-    # Cloudflare Access header (production behind CF)
-    email = request.headers.get(CF_EMAIL_HEADER)
-    if email:
-        return email
-    # App-level session auth (standalone / no CF Access)
+    """Return the signed-in user's email: a verified session, or the desktop setting."""
     from flask import session
-    if session.get("verified_email"):
-        return session["verified_email"]
-    # Local machine — owner is always authenticated
-    if _is_local_request():
-        return "bill@jpods.com"
-    return None
+    return session.get("verified_email") or _local_user()
 
 
 def is_superuser(email=None):
@@ -170,7 +181,7 @@ def is_superuser(email=None):
 
 
 def auth_required(f):
-    """Decorator: reject requests without Cloudflare-verified email."""
+    """Decorator: reject requests without a verified email."""
     @wraps(f)
     def decorated(*args, **kwargs):
         email = get_current_user()
@@ -208,9 +219,9 @@ def _inject_user():
     g.user_email = get_current_user()
 
 
-@auth.after_app_request
-def _check_write_auth(response):
-    """Block unauthenticated write requests."""
+@auth.before_app_request
+def _check_write_auth():
+    """Refuse unauthenticated write requests before they run."""
     if request.method in ("POST", "PUT"):
         path = request.path
         if any(path.startswith(p) for p in SAVE_PREFIXES):
@@ -219,7 +230,7 @@ def _check_write_auth(response):
                     "error": "Authentication required",
                     "detail": "Please verify your email to save networks.",
                 }), 401
-    return response
+    return None
 
 
 # --- Auth API endpoints ---
@@ -332,7 +343,7 @@ def save_config():
     return jsonify({"ok": True, "stored": "session", "config": existing_config})
 
 
-# --- App-level email verification (no Cloudflare Access needed) ---
+# --- Email verification ---
 
 import random
 import time
