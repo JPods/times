@@ -219,7 +219,19 @@ const Auth = (() => {
           Your data is never shared. You control it. You can delete your account at any time.
         </div>
 
+        <div id="pf-delete-ask" style="display:none;font-size:12px;color:#ddd;margin-bottom:14px;padding:10px;border:1px solid #844;border-radius:4px;line-height:1.5">
+          <b>Delete your account?</b><br>
+          Deleted now: your profile, your settings, and your sign-in on every device.<br>
+          Stays: maps in the shared library. They do not carry your name or email unless it was typed into the map itself.<br>
+          Backup copies still hold your profile until they expire, at most 95 days.
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+            <button onclick="Auth.askDelete(false)" style="padding:6px 14px;background:#333;border:1px solid #555;color:#ccc;border-radius:4px;cursor:pointer">Keep my account</button>
+            <button id="pf-delete-yes" onclick="Auth.deleteAccount()" style="padding:6px 14px;background:#7a2a2a;border:1px solid #a55;color:#fff;border-radius:4px;cursor:pointer">Delete it</button>
+          </div>
+        </div>
+
         <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button onclick="Auth.askDelete(true)" style="padding:6px 0;margin-right:auto;background:none;border:none;color:#c88;text-decoration:underline;cursor:pointer">Delete my account</button>
           <button onclick="Auth.skipProfile()" style="padding:6px 14px;background:#333;border:1px solid #555;color:#aaa;border-radius:4px;cursor:pointer">Skip for now</button>
           <button onclick="Auth.submitProfile()" style="padding:6px 14px;background:#2a6a3a;border:1px solid #4a8a5a;color:#fff;border-radius:4px;cursor:pointer">Save</button>
         </div>
@@ -260,6 +272,35 @@ const Auth = (() => {
       }
     } catch (e) {
       alert("Connection error: " + e.message);
+    }
+  }
+
+  function askDelete(show) {
+    document.getElementById("pf-delete-ask").style.display = show ? "block" : "none";
+  }
+
+  async function deleteAccount() {
+    const button = document.getElementById("pf-delete-yes");
+    button.disabled = true;
+    try {
+      const r = await fetch("/api/auth/delete_account", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ confirm: true }),
+      });
+      const result = await r.json();
+      if (!result.ok) throw new Error(result.error || "Your account was not deleted");
+      // The form goes too, with what was typed in it, and the settings kept in this browser.
+      document.getElementById("profile-dialog-backdrop").remove();
+      try { localStorage.removeItem("mm_config"); } catch (_) {}
+      _config = {};
+      _status = { authenticated: false };
+      _updateBadge();
+      const saveBtn = document.getElementById("btn-save-library");
+      if (saveBtn) saveBtn.style.display = "none";
+      alert("Your account is deleted.");
+    } catch (e) {
+      button.disabled = false;
+      alert(e.message);
     }
   }
 
@@ -341,6 +382,7 @@ const Auth = (() => {
 
   return {
     check, showSignIn, showProfileForm, submitProfile, skipProfile,
+    askDelete, deleteAccount,
     isAuthenticated, requireAuth, getEmail, getStatus,
     getConfig, setConfig,
     _sendCode, _verifyCode, _closeSignIn,

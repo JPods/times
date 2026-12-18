@@ -73,7 +73,10 @@ def _local_user():
 def get_current_user():
     """Return the signed-in user's email: a verified session, or the desktop setting."""
     from flask import session
-    return session.get("verified_email") or _local_user()
+    email = session.get("verified_email")
+    if email and profiles.is_open(email, session.get("account")):
+        return email
+    return _local_user()
 
 
 def is_superuser(email=None):
@@ -118,7 +121,10 @@ def superuser_required(f):
 def _inject_user():
     """Set g.user_email on every request. Keep session permanent."""
     from flask import session
-    if session.get("verified_email"):
+    email = session.get("verified_email")
+    if email and not profiles.is_open(email, session.get("account")):
+        session.clear()           # the account was deleted: keep nothing of it here
+    elif email:
         session.permanent = True  # refresh 30-day expiry on every visit
     g.user_email = get_current_user()
 
@@ -157,6 +163,12 @@ def auth_status():
     })
 
 
+def _account():
+    """The account mark of a verified session; None for the desktop setting, which has no account."""
+    from flask import session
+    return session.get("account") if session.get("verified_email") else None
+
+
 @auth.post("/api/auth/profile")
 def save_profile():
     """Save the signed-in visitor's own profile."""
@@ -164,7 +176,9 @@ def save_profile():
     if not email:
         return jsonify({"error": "Not authenticated"}), 401
     try:
-        profiles.save(email, request.json or {})
+        profiles.save(email, request.json or {}, _account())
+    except profiles.Gone:
+        return jsonify({"error": "Not authenticated"}), 401
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify({"ok": True})
@@ -177,10 +191,29 @@ def save_config():
     if not email:
         return jsonify({"error": "Not authenticated"}), 401
     try:
-        profile = profiles.save_config(email, request.json or {})
+        profile = profiles.save_config(email, request.json or {}, _account())
+    except profiles.Gone:
+        return jsonify({"error": "Not authenticated"}), 401
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     return jsonify({"ok": True, "config": profile["config"]})
+
+
+@auth.post("/api/auth/delete_account")
+def delete_account():
+    """Delete the signed-in visitor's own account: the profile file, and with it every sign-in."""
+    from flask import session
+    email = get_current_user()
+    if not email:
+        return jsonify({"error": "Not authenticated"}), 401
+    data = request.json
+    if not isinstance(data, dict) or data.get("confirm") is not True:
+        return jsonify({"error": "Confirm the deletion"}), 400
+    profiles.delete(email)
+    _pending_codes.pop(email, None)
+    session.clear()
+    logger.info("An account was deleted by its owner")       # no personal details
+    return jsonify({"ok": True})
 
 
 # --- Email verification ---
@@ -226,7 +259,7 @@ def send_verification_code():
             if smtp_user and smtp_pass:
                 s.login(smtp_user, smtp_pass)
             s.send_message(msg)
-        logger.info("Verification code sent to %s", email)
+        logger.info("Verification code sent")
     except Exception as e:
         logger.warning("Email send failed for %s: %s — code is %s", email, e, code)
         # In dev, log the code so it's still usable
@@ -263,11 +296,12 @@ def verify_code():
         del _pending_codes[email]
 
     # Success — establish session
+    profile = profiles.sign_in(email)
     session["verified_email"] = email
+    session["account"] = profile["account"]
     session.permanent = True
 
-    logger.info("Email verified: %s", email)
-    profile = profiles.get(email)
+    logger.info("Email verified")
     return jsonify({
         "ok": True,
         "authenticated": True,

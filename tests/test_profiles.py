@@ -79,3 +79,53 @@ def test_what_is_not_a_profile_is_refused_and_leaves_the_old_one(client, tmp_pat
     assert post(client, "/api/auth/config", ["a"]).status_code == 400
     assert post(client, "/api/auth/profile", ["a"]).status_code == 400
     assert profiles.get(ANN) == before and len(list((tmp_path / "profiles").iterdir())) == 1
+
+
+def test_delete_my_account(client, caplog):
+    """The visitor's own file goes, and every device of his is signed out; nobody else notices."""
+    caplog.set_level("INFO")
+    phone, ben = app.test_client(), app.test_client()
+    for c, who in ((client, ANN), (phone, ANN), (ben, BEN)):
+        sign_in(c, who, SITE, TUNNEL_HEADERS)
+    post(client, "/api/auth/profile", FORM)
+    post(ben, "/api/auth/profile", {"name_first": "Ben"})
+    assert status(phone, SITE, TUNNEL_HEADERS)["name"] == "Ann Lee"
+
+    for body in ({}, {"confirm": "no"}, [True]):                      # nothing goes without the confirmation
+        assert post(client, "/api/auth/delete_account", body).status_code == 400
+    assert os.path.exists(profiles._path(ANN))
+
+    caplog.clear()
+    # Naming another person changes nothing of theirs.
+    assert post(client, "/api/auth/delete_account", {"confirm": True, "email": BEN}).get_json() == {"ok": True}
+    assert "An account was deleted" in caplog.text
+    assert "ann" not in caplog.text.lower() and "Lee" not in caplog.text
+    assert not os.path.exists(profiles._path(ANN))
+    assert status(ben, SITE, TUNNEL_HEADERS)["name"] == "Ben"
+    for c in (client, phone):
+        assert post(c, "/api/auth/profile", FORM).status_code == 401
+        assert status(c, SITE, TUNNEL_HEADERS) == {"authenticated": False}
+    assert not os.path.exists(profiles._path(ANN))                    # no late save brings it back
+
+
+def test_an_old_session_does_not_open_a_new_account(client):
+    sign_in(client, ANN, SITE, TUNNEL_HEADERS)
+    phone = app.test_client()
+    sign_in(phone, ANN, SITE, TUNNEL_HEADERS)
+    post(client, "/api/auth/delete_account", {"confirm": True})
+    assert sign_in(client, ANN, SITE, TUNNEL_HEADERS).get_json()["needs_profile"] is True
+    assert status(client, SITE, TUNNEL_HEADERS)["authenticated"] is True
+    assert status(phone, SITE, TUNNEL_HEADERS) == {"authenticated": False}
+
+
+def test_a_save_that_was_under_way_does_not_restore_a_deleted_account(client):
+    sign_in(client, ANN, SITE, TUNNEL_HEADERS)
+    mark = profiles.get(ANN)["account"]
+    profiles.delete(ANN)
+    with pytest.raises(profiles.Gone):
+        profiles.save(ANN, FORM, mark)
+    assert not os.path.exists(profiles._path(ANN))
+
+
+def test_delete_needs_a_sign_in(client):
+    assert post(client, "/api/auth/delete_account", {"confirm": True}).status_code == 401
