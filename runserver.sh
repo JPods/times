@@ -35,6 +35,11 @@ if [ -d "$VENV" ]; then
     source "$VENV/bin/activate"
 fi
 
+# This machine's own settings (git-ignored), such as WC3_SERVICE_PASS
+if [ -f "mesh_mobility/.env" ]; then
+    set -a; source "mesh_mobility/.env"; set +a
+fi
+
 # Use gunicorn for production (handles concurrent users)
 # Fall back to Flask dev server if gunicorn not installed
 if command -v gunicorn &>/dev/null; then

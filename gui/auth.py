@@ -54,12 +54,17 @@ def _wcapi_get_token():
     import time
     if _wcapi_token["access"] and time.time() < _wcapi_token["expires"]:
         return _wcapi_token["access"]
+    password = os.environ.get("WC3_SERVICE_PASS")
+    if not password:
+        logger.error("WC3_SERVICE_PASS is not set, so MeshMobility cannot log in to WebClerk. "
+                     "Set it in the server's settings, or in .env on a development machine.")
+        return None
     try:
         r = requests.post(
             f"{WC3_BASE}/wcapi/token/",
             headers={"Content-Type": "application/json"},
             json={"email": os.environ.get("WC3_SERVICE_EMAIL", "meshmobility@jpods.com"),
-                  "password": os.environ.get("WC3_SERVICE_PASS", "mm-service-2026")},
+                  "password": password},
             timeout=5,
         )
         r.raise_for_status()
